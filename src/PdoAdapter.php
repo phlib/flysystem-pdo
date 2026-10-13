@@ -59,6 +59,9 @@ class PdoAdapter implements AdapterInterface
      */
     public function write($path, $contents, Config $config)
     {
+        // Validate before copying the contents to a temp file
+        $this->getConfigExpiry($config);
+
         $filename = $this->getTempFilename();
         $resource = $this->getTempResource($filename, $contents);
 
@@ -72,6 +75,9 @@ class PdoAdapter implements AdapterInterface
      */
     public function writeStream($path, $resource, Config $config)
     {
+        // Validate before copying the contents to a temp file
+        $this->getConfigExpiry($config);
+
         $filename = $this->getTempFilename();
         $resource = $this->getTempResource($filename, $resource);
 
@@ -93,16 +99,8 @@ class PdoAdapter implements AdapterInterface
             'size' => filesize($filename),
             'is_compressed' => (int) $enableCompression,
         ];
-        $expiry = null;
-        if ($config->has('expiry')) {
-            $expiry = $config->get('expiry');
-            if (!($expiry instanceof \DateTimeImmutable)) {
-                trigger_error(
-                    'phlib/flysystem-pdo: Setting expiry datetime as string is deprecated; use \DateTimeImmutable.',
-                    E_USER_DEPRECATED,
-                );
-                $expiry = new \DateTimeImmutable($expiry);
-            }
+        $expiry = $this->getConfigExpiry($config);
+        if ($expiry !== null) {
             $data['expiry'] = $expiry->format('Y-m-d H:i:s');
         }
         $meta = null;
@@ -138,6 +136,9 @@ class PdoAdapter implements AdapterInterface
      */
     public function update($path, $contents, Config $config)
     {
+        // Validate before copying the contents to a temp file
+        $this->getConfigExpiry($config);
+
         $filename = $this->getTempFilename();
         $resource = $this->getTempResource($filename, $contents);
 
@@ -151,6 +152,9 @@ class PdoAdapter implements AdapterInterface
      */
     public function updateStream($path, $resource, Config $config)
     {
+        // Validate before copying the contents to a temp file
+        $this->getConfigExpiry($config);
+
         $filename = $this->getTempFilename();
         $resource = $this->getTempResource($filename, $resource);
 
@@ -172,15 +176,8 @@ class PdoAdapter implements AdapterInterface
         $searchKeys = ['size', 'mimetype'];
         $data['size'] = filesize($filename);
         $data['mimetype'] = Util::guessMimeType($data['path'], $contents);
-        if ($config->has('expiry')) {
-            $expiry = $config->get('expiry');
-            if (!($expiry instanceof \DateTimeImmutable)) {
-                trigger_error(
-                    'phlib/flysystem-pdo: Setting expiry datetime as string is deprecated; use \DateTimeImmutable.',
-                    E_USER_DEPRECATED,
-                );
-                $expiry = new \DateTimeImmutable($expiry);
-            }
+        $expiry = $this->getConfigExpiry($config);
+        if ($expiry !== null) {
             $data['expiry'] = $expiry->format('Y-m-d H:i:s');
             $searchKeys[] = 'expiry';
         }
@@ -587,7 +584,7 @@ class PdoAdapter implements AdapterInterface
             $meta['size'] = (int) $data['size'];
             $meta['visibility'] = $data['visibility'];
             if (isset($data['expiry'])) {
-                $meta['expiry'] = $data['expiry'];
+                $meta['expiry'] = new \DateTimeImmutable($data['expiry']);
             }
         }
 
@@ -623,6 +620,26 @@ class PdoAdapter implements AdapterInterface
         return [
             $property => $meta[$property],
         ];
+    }
+
+    /**
+     * @throws \InvalidArgumentException if the expiry is not a \DateTimeImmutable
+     */
+    private function getConfigExpiry(Config $config): ?\DateTimeImmutable
+    {
+        if (!$config->has('expiry')) {
+            return null;
+        }
+
+        $expiry = $config->get('expiry');
+        if (!($expiry instanceof \DateTimeImmutable)) {
+            throw new \InvalidArgumentException(sprintf(
+                'phlib/flysystem-pdo: Expiry must be an instance of \\DateTimeImmutable; %s given',
+                get_debug_type($expiry),
+            ));
+        }
+
+        return $expiry;
     }
 
     /**
@@ -668,26 +685,14 @@ class PdoAdapter implements AdapterInterface
     }
 
     /**
-     * @param \DateTimeImmutable|string|null $now Timestamp in expected format for query
      * @return int Number of expired files deleted
      */
-    public function deleteExpired($now = null): int
+    public function deleteExpired(\DateTimeImmutable $now = new \DateTimeImmutable()): int
     {
-        if ($now === null) {
-            $now = date('Y-m-d H:i:s');
-        } elseif ($now instanceof \DateTimeImmutable) {
-            $now = $now->format('Y-m-d H:i:s');
-        } else {
-            trigger_error(
-                'phlib/flysystem-pdo: Setting expiry datetime as string is deprecated; use \DateTimeImmutable.',
-                E_USER_DEPRECATED,
-            );
-        }
-
         $select = "SELECT path_id FROM {$this->pathTable} WHERE expiry <= :now";
         $stmt = $this->db->prepare($select);
         $stmt->execute([
-            'now' => $now,
+            'now' => $now->format('Y-m-d H:i:s'),
         ]);
 
         $rows = $stmt->fetchAll(\PDO::FETCH_ASSOC);
