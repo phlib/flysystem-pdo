@@ -192,23 +192,7 @@ class PdoAdapterTest extends TestCase
         static::assertSame($expected, $meta);
     }
 
-    public static function dataExpiry(): array
-    {
-        $future = new \DateTimeImmutable('+2 day');
-        return [
-            'object' => [
-                $future,
-                $future->format('Y-m-d H:i:s'),
-            ],
-            'string' => [
-                $future->format('Y-m-d H:i:s'),
-                $future->format('Y-m-d H:i:s'),
-            ],
-        ];
-    }
-
-    #[DataProvider('dataExpiry')]
-    public function testWriteWithExpiry($future, string $futureString): void
+    public function testWriteWithExpiry(): void
     {
         $this->setupBasicDbResponse();
 
@@ -220,7 +204,8 @@ class PdoAdapterTest extends TestCase
 
         $path = '/some/path/to/file.txt';
         $content = 'Test Content';
-        $expiry = $future;
+        // No microseconds, as the DB stores whole seconds
+        $expiry = new \DateTimeImmutable('midnight +2 day');
         $config = new Config([
             'expiry' => $expiry,
         ]);
@@ -236,9 +221,48 @@ class PdoAdapterTest extends TestCase
             'mimetype' => 'text/plain',
             'size' => strlen($content),
             'visibility' => 'public',
-            'expiry' => $futureString,
         ];
+
+        static::assertEquals($expiry, $actual['expiry']);
+        unset($actual['expiry']);
         static::assertSame($expected, $actual);
+    }
+
+    public static function dataInvalidExpiry(): array
+    {
+        $future = new \DateTime('+2 day');
+        return [
+            'string' => [$future->format('Y-m-d H:i:s'), 'string'],
+            'timestamp' => [$future->getTimestamp(), 'int'],
+            'mutable' => [$future, 'DateTime'],
+        ];
+    }
+
+    #[DataProvider('dataInvalidExpiry')]
+    public function testInvalidExpiryThrowsException(mixed $expiry, string $type): void
+    {
+        $methods = [
+            'write' => 'Test Content',
+            'writeStream' => fopen('php://memory', 'r'),
+            'update' => 'Test Content',
+            'updateStream' => fopen('php://memory', 'r'),
+        ];
+
+        $this->pdo->expects(static::never())
+            ->method('prepare');
+
+        $config = new Config([
+            'expiry' => $expiry,
+        ]);
+
+        foreach ($methods as $method => $contents) {
+            try {
+                $this->adapter->{$method}('/file.txt', $contents, $config);
+                static::fail("Expected exception was not thrown by {$method}()");
+            } catch (\InvalidArgumentException $e) {
+                static::assertStringContainsString("{$type} given", $e->getMessage());
+            }
+        }
     }
 
     public function testWriteWithAdditionalFields(): void
@@ -402,14 +426,14 @@ class PdoAdapterTest extends TestCase
         static::assertSame(strlen($content), $meta['size']);
     }
 
-    #[DataProvider('dataExpiry')]
-    public function testUpdateWithExpiry($future, string $futureString): void
+    public function testUpdateWithExpiry(): void
     {
         $pathId = rand(1, 1000);
 
         $path = '/some/path/to/file.txt';
         $content = 'Test Content';
-        $expiry = $future;
+        // No microseconds, as the DB stores whole seconds
+        $expiry = new \DateTimeImmutable('midnight +2 day');
         $config = new Config([
             'expiry' => $expiry,
         ]);
@@ -439,8 +463,10 @@ class PdoAdapterTest extends TestCase
             'mimetype' => 'text/plain',
             'size' => strlen($content),
             'visibility' => 'public',
-            'expiry' => $futureString,
         ];
+
+        static::assertEquals($expiry, $actual['expiry']);
+        unset($actual['expiry']);
         static::assertSame($expected, $actual);
     }
 
@@ -854,8 +880,8 @@ class PdoAdapterTest extends TestCase
         $size = rand(1000, 99999);
         $path = '/path/to/file.txt';
         $updateTs = date('Y-m-d H:i:s');
-        $expiry = new \DateTimeImmutable('+2 day');
-        $expiryString = $expiry->format('Y-m-d H:i:s');
+        // No microseconds, as the DB stores whole seconds
+        $expiry = new \DateTimeImmutable('midnight +2 day');
 
         $this->setupDbFetchResponse([
             'path_id' => $pathId,
@@ -865,7 +891,7 @@ class PdoAdapterTest extends TestCase
             'visibility' => AdapterInterface::VISIBILITY_PRIVATE,
             'size' => $size,
             'is_compressed' => false,
-            'expiry' => $expiryString,
+            'expiry' => $expiry->format('Y-m-d H:i:s'),
             'update_ts' => $updateTs,
         ]);
 
@@ -877,11 +903,12 @@ class PdoAdapterTest extends TestCase
             'mimetype' => 'text/plain',
             'size' => $size,
             'visibility' => AdapterInterface::VISIBILITY_PRIVATE,
-            'expiry' => $expiryString,
             'contents' => '',
         ];
 
         $actual = $this->adapter->read($path);
+        static::assertEquals($expiry, $actual['expiry']);
+        unset($actual['expiry']);
         static::assertSame($expected, $actual);
     }
 
@@ -1101,11 +1128,12 @@ class PdoAdapterTest extends TestCase
 
         $expiredStmt = $this->createMock(\PDOStatement::class);
         $deleteStmt = $this->createMock(\PDOStatement::class);
+        $deleteChunksStmt = $this->createMock(\PDOStatement::class);
 
-        $this->pdo->expects(static::exactly(2))
+        $this->pdo->expects(static::exactly(3))
             ->method('prepare')
             ->with()
-            ->willReturnCallback(function (string $actualSql) use ($expiredStmt, $deleteStmt): \PDOStatement {
+            ->willReturnCallback(function (string $actualSql) use ($expiredStmt, $deleteStmt, $deleteChunksStmt): \PDOStatement {
                 static $callCount = 0;
                 $callCount++;
 
@@ -1114,9 +1142,13 @@ class PdoAdapterTest extends TestCase
                         static::assertStringContainsString('WHERE expiry <= :now', $actualSql);
                         return $expiredStmt;
                     case 2:
-                        static::assertStringContainsString('DELETE FROM ', $actualSql);
+                        static::assertStringContainsString('DELETE FROM flysystem_path ', $actualSql);
                         static::assertStringContainsString('WHERE path_id = :path_id', $actualSql);
                         return $deleteStmt;
+                    case 3:
+                        static::assertStringContainsString('DELETE FROM flysystem_chunk ', $actualSql);
+                        static::assertStringContainsString('WHERE path_id = :path_id', $actualSql);
+                        return $deleteChunksStmt;
                     default:
                         static::fail('Method called more times than expected');
                 }
@@ -1133,10 +1165,6 @@ class PdoAdapterTest extends TestCase
             ->method('fetchAll')
             ->willReturn($rows);
 
-        $expiredStmt->expects(static::once())
-            ->method('rowCount')
-            ->willReturn(1);
-
         $deleteStmt->expects(static::once())
             ->method('execute')
             ->with([
@@ -1144,13 +1172,19 @@ class PdoAdapterTest extends TestCase
             ])
             ->willReturn(true);
 
-        $this->adapter->deleteExpired();
+        $deleteChunksStmt->expects(static::once())
+            ->method('execute')
+            ->with([
+                'path_id' => $pathId,
+            ])
+            ->willReturn(true);
+
+        static::assertSame(1, $this->adapter->deleteExpired());
     }
 
-    #[DataProvider('dataExpiry')]
-    public function testDeleteExpiredSpecific($future, string $futureString): void
+    public function testDeleteExpiredSpecific(): void
     {
-        $expiry = $future;
+        $expiry = new \DateTimeImmutable('+2 day');
 
         $selectSql = static::stringContains('WHERE expiry <= :now');
         $expiredStmt = $this->createMock(\PDOStatement::class);
@@ -1163,7 +1197,7 @@ class PdoAdapterTest extends TestCase
         $expiredStmt->expects(static::once())
             ->method('execute')
             ->with([
-                'now' => $futureString,
+                'now' => $expiry->format('Y-m-d H:i:s'),
             ])
             ->willReturn(true);
 
@@ -1171,11 +1205,7 @@ class PdoAdapterTest extends TestCase
             ->method('fetchAll')
             ->willReturn([]);
 
-        $expiredStmt->expects(static::once())
-            ->method('rowCount')
-            ->willReturn(0);
-
-        $this->adapter->deleteExpired($expiry);
+        static::assertSame(0, $this->adapter->deleteExpired($expiry));
     }
 
     /**

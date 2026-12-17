@@ -105,29 +105,11 @@ class IntegrationTest extends IntegrationTestCase
         ];
     }
 
-    public static function dataExpiry(): array
-    {
-        $future = new \DateTimeImmutable('+2 day');
-        $past = new \DateTimeImmutable('-2 day');
-        return [
-            'object' => [
-                $future,
-                $past,
-                $future->format('Y-m-d H:i:s'),
-            ],
-            'string' => [
-                $future->format('Y-m-d H:i:s'),
-                $past->format('Y-m-d H:i:s'),
-                $future->format('Y-m-d H:i:s'),
-            ],
-        ];
-    }
-
-    #[DataProvider('dataExpiry')]
-    public function testWrittenAndReadWithExpiryFuture($future, $past, string $futureString): void
+    public function testWrittenAndReadWithExpiryFuture(): void
     {
         $path = '/path/to/file.txt';
-        $expiry = $future;
+        // No microseconds, as the DB stores whole seconds
+        $expiry = new \DateTimeImmutable('midnight +2 day');
         $config = new Config([
             'expiry' => $expiry,
         ]);
@@ -137,14 +119,13 @@ class IntegrationTest extends IntegrationTestCase
         $this->adapter->write($path, $content, $config);
         $actual = $this->adapter->read($path);
 
-        static::assertSame($futureString, $actual['expiry']);
+        static::assertEquals($expiry, $actual['expiry']);
     }
 
-    #[DataProvider('dataExpiry')]
-    public function testWrittenAndReadWithExpiryPast($future, $past): void
+    public function testWrittenAndReadWithExpiryPast(): void
     {
         $path = '/path/to/file.txt';
-        $expiry = $past;
+        $expiry = new \DateTimeImmutable('-2 day');
         $config = new Config([
             'expiry' => $expiry,
         ]);
@@ -222,11 +203,11 @@ class IntegrationTest extends IntegrationTestCase
         ];
     }
 
-    #[DataProvider('dataExpiry')]
-    public function testUpdateWhenExpiryFuture($future, $past, string $futureString): void
+    public function testUpdateWhenExpiryFuture(): void
     {
         $path = '/path/to/file.txt';
-        $expiry = $future;
+        // No microseconds, as the DB stores whole seconds
+        $expiry = new \DateTimeImmutable('midnight +2 day');
         $config = new Config([
             'expiry' => $expiry,
         ]);
@@ -240,14 +221,13 @@ class IntegrationTest extends IntegrationTestCase
 
         $actual = $this->adapter->read($path);
 
-        static::assertSame($futureString, $actual['expiry']);
+        static::assertEquals($expiry, $actual['expiry']);
     }
 
-    #[DataProvider('dataExpiry')]
-    public function testUpdateWhenExpiryPast($future, $past): void
+    public function testUpdateWhenExpiryPast(): void
     {
         $path = '/path/to/file.txt';
-        $expiry = $past;
+        $expiry = new \DateTimeImmutable('-2 day');
         $config = new Config([
             'expiry' => $expiry,
         ]);
@@ -262,15 +242,15 @@ class IntegrationTest extends IntegrationTestCase
         static::assertFalse($actual);
     }
 
-    #[DataProvider('dataExpiry')]
-    public function testUpdateWithExpiryAddToFuture($future, $past, string $futureString): void
+    public function testUpdateWithExpiryAddToFuture(): void
     {
         $path = '/path/to/file.txt';
         $content = sha1(uniqid('Test content'));
 
         $this->adapter->write($path, $content, $this->emptyConfig);
 
-        $expiry = $future;
+        // No microseconds, as the DB stores whole seconds
+        $expiry = new \DateTimeImmutable('midnight +2 day');
         $config = new Config([
             'expiry' => $expiry,
         ]);
@@ -279,18 +259,17 @@ class IntegrationTest extends IntegrationTestCase
 
         $actual = $this->adapter->read($path);
 
-        static::assertSame($futureString, $actual['expiry']);
+        static::assertEquals($expiry, $actual['expiry']);
     }
 
-    #[DataProvider('dataExpiry')]
-    public function testUpdateWithExpiryAddToPast($future, $past): void
+    public function testUpdateWithExpiryAddToPast(): void
     {
         $path = '/path/to/file.txt';
         $content = sha1(uniqid('Test content'));
 
         $this->adapter->write($path, $content, $this->emptyConfig);
 
-        $expiry = $past;
+        $expiry = new \DateTimeImmutable('-2 day');
         $config = new Config([
             'expiry' => $expiry,
         ]);
@@ -312,7 +291,7 @@ class IntegrationTest extends IntegrationTestCase
 
         $this->adapter->write($path, $content, $config1);
 
-        $expiry2 = new \DateTimeImmutable('+5 day');
+        $expiry2 = new \DateTimeImmutable('midnight +5 day');
         $config2 = new Config([
             'expiry' => $expiry2,
         ]);
@@ -321,7 +300,7 @@ class IntegrationTest extends IntegrationTestCase
 
         $actual = $this->adapter->read($path);
 
-        static::assertSame($expiry2->format('Y-m-d H:i:s'), $actual['expiry']);
+        static::assertEquals($expiry2, $actual['expiry']);
     }
 
     public function testUpdateWithExpiryChangeToPast(): void
@@ -793,11 +772,14 @@ class IntegrationTest extends IntegrationTestCase
 
         $listBefore = $this->adapter->listContents('/path/with');
         static::assertCount(3, $listBefore);
+        // Each file is smaller than the chunk size, so has a single chunk
+        static::assertRowCount(3, 'flysystem_chunk');
 
-        $this->adapter->deleteExpired();
+        static::assertSame(1, $this->adapter->deleteExpired());
 
         $listAfter = $this->adapter->listContents('/path/with');
         static::assertCount(2, $listAfter);
+        static::assertRowCount(2, 'flysystem_chunk', 'Chunks for the expired file should be deleted');
 
         // Check it's the expired one that has gone
         $actual = $this->adapter->read($pathPast);
